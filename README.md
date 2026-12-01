@@ -6,7 +6,7 @@ DukaanLite gives a small kirana store a simple online catalog. The shopkeeper ad
 Customers choose a store from a store list (photos, delivery time, categories, search and filters) and buy from that store.
 Customers and shopkeepers have **separate logins**, and each shopkeeper manages only their own store's orders, products and settings.
 
-LINK:https://dukaanlite-kirana-digital-catalog.onrender.com
+Live Demo:https://dukaanlite-kirana-digital-catalog.onrender.com
 
 The live demo runs in your browser and keeps the data there, so each visitor gets their own demo stores.
 Try **Shops**, pick a store and order as the demo customer, then open **Shopkeeper** in another tab and log in as that store
