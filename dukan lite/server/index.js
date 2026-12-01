@@ -11,6 +11,12 @@ const { fail } = core;
 
 const app = express();
 app.disable('x-powered-by');
+
+// Behind a hosting proxy (e.g. Render) every request arrives from the proxy, so the login
+// limit would treat all visitors as one. TRUST_PROXY = number of proxies in front of the app,
+// so req.ip becomes the real visitor. Unset (local use) = trust no proxy.
+const TRUST_PROXY = Number(process.env.TRUST_PROXY);
+if (Number.isInteger(TRUST_PROXY) && TRUST_PROXY > 0) app.set('trust proxy', TRUST_PROXY);
 app.use(express.json({ limit: '2mb' })); // product photos are stored as small JPEG data URLs
 
 /* ---------- live updates (Server-Sent Events) ---------- */
@@ -116,6 +122,12 @@ app.post('/api/auth/logout', wrap(async (req, res) => {
 
 /* ---------- shops & state ---------- */
 app.get('/api/health', (req, res) => res.json({ ok: true, db: DB_NAME }));
+
+// Shows the caller only their own address as the server sees it (to check the TRUST_PROXY setting)
+app.get('/api/whoami', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ip: req.ip, ips: req.ips, forwardedFor: req.get('x-forwarded-for') || '', trustProxy: Number.isInteger(TRUST_PROXY) && TRUST_PROXY > 0 ? TRUST_PROXY : 0 });
+});
 
 async function shopList() {
   const [shops, products] = await Promise.all([
