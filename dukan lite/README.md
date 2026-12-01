@@ -11,7 +11,7 @@ Front end: plain HTML/CSS/JS with [GSAP](https://gsap.com) (ScrollTrigger + Flip
 **MongoDB**. All shop data lives in the MongoDB database **`mangoes`**, so every phone and laptop sees the same
 products and orders, with live updates.
 
-> **Live demo:** [dhruvadasaraju.github.io/DukaanLite---Kirana-Digital-Catalog-WhatsApp-Order-Flow](https://dhruvadasaraju.github.io/DukaanLite---Kirana-Digital-Catalog-WhatsApp-Order-Flow/).
+> **Live demo:** https://dukaanlite-kirana-digital-catalog.onrender.com
 > It runs on GitHub Pages without the server, so the shop keeps its data in your own browser (orders don't sync
 > between devices there). Try **Shop**, then **Shopkeeper → Orders board** in another tab. For shared, live orders
 > across devices, run it with the server as below.
