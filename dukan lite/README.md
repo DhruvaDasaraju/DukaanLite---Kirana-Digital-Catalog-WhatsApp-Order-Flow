@@ -1,6 +1,7 @@
 # Dukan Lite — Kirana digital catalog & WhatsApp order flow
 
-[![Live demo](https://img.shields.io/badge/%E2%96%B6%20Live%20demo-open%20the%20website-22c55e?style=for-the-badge)](https://dhruvadasaraju.github.io/DukaanLite---Kirana-Digital-Catalog-WhatsApp-Order-Flow/)
+[![Live demo](https://img.shields.io/badge/%E2%96%B6%20Live%20demo-open%20the%20website-22c55e?style=for-the-badge)](https://dukaanlite-kirana-digital-catalog.onrender.com)
+
 
 A working, responsive web app built from the *DukaanLite* UI/UX deck (PRD v1.0 · PST_PD_098).
 Customers pick a kirana store, browse its catalog, build a cart and send the order on WhatsApp. Each shopkeeper
