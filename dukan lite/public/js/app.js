@@ -91,9 +91,12 @@
   const cartCount = () => buyable().reduce((a, l) => a + l.qty, 0);
   const cartTotal = () => buyable().reduce((a, l) => a + l.qty * l.p.price, 0);
   const itemCount = (o) => o.items.reduce((a, i) => a + i.qty, 0);
+  const me = () => store.me();
+  const shopOrders = () => S().orders.filter((o) => o.shopId === S().shop);
+  const firstName = (n) => String(n || '').split(/\s+/)[0];
 
   function shopStatus() {
-    const { openHour, closeHour } = S().settings;
+    const { openHour = 0, closeHour = 24 } = S().settings || {};
     const now = new Date();
     const h = now.getHours() + now.getMinutes() / 60;
     const open = h >= openHour && h < closeHour;
@@ -101,7 +104,7 @@
   }
 
   function waLink(o) {
-    const s = S().settings;
+    const s = { shopName: o.shopName || S().settings?.shopName || '', whatsapp: o.shopWhatsapp || S().settings?.whatsapp || '' };
     const lines = [
       `*New order #${o.id}* for ${s.shopName}`,
       '',
@@ -247,9 +250,8 @@
     if (hooks.onCart) hooks.onCart(id);
   }
 
-  /* Send a change to the MongoDB server. On failure: say why, then reload the real data. */
+  /* Send a change to the API (MongoDB server, or the browser-only API). On failure: say why, then reload the real data. */
   function save(method, path, body) {
-    if (store.mode() !== 'server') return Promise.resolve(null);
     return store.api(method, path, body).catch(async (err) => {
       toast(err.message, 'error');
       try { await store.refresh(); } catch (e) { /* offline */ }
@@ -280,16 +282,20 @@
   /* =========================================================
      ROUTER
      ========================================================= */
+  // auth: who must be logged in · shop: 'customer' = the shop the customer picked, 'soft' = that or the first shop
   const routes = [
-    { re: /^\/$/, view: viewHome, nav: 'home', title: 'Your kirana, online' },
-    { re: /^\/shop$/, view: viewShop, nav: 'shop', title: 'Shop' },
-    { re: /^\/cart$/, view: viewCart, nav: 'cart', title: 'Cart & checkout' },
-    { re: /^\/track\/(\d+)$/, view: viewTrack, nav: 'my-orders', title: 'Track order' },
-    { re: /^\/my-orders$/, view: viewMyOrders, nav: 'my-orders', title: 'My orders' },
-    { re: /^\/orders$/, view: viewBoard, nav: 'admin', title: 'Orders board' },
-    { re: /^\/products$/, view: viewProducts, nav: 'admin', title: 'Products' },
-    { re: /^\/settings$/, view: viewSettings, nav: 'admin', title: 'Shop settings' },
-    { re: /^\/delivery$/, view: viewDelivery, nav: 'delivery', title: 'Delivery' },
+    { re: /^\/$/, view: viewHome, nav: 'home', title: 'Your kirana, online', shop: 'soft' },
+    { re: /^\/shops$/, view: viewShops, nav: 'shop', title: 'Choose a shop' },
+    { re: /^\/shop$/, view: viewShop, nav: 'shop', title: 'Shop', shop: 'customer' },
+    { re: /^\/cart$/, view: viewCart, nav: 'cart', title: 'Cart & checkout', shop: 'customer' },
+    { re: /^\/track\/(\d+)$/, view: viewTrack, nav: 'my-orders', title: 'Track order', auth: 'customer' },
+    { re: /^\/my-orders$/, view: viewMyOrders, nav: 'my-orders', title: 'My orders', auth: 'customer' },
+    { re: /^\/login$/, view: (r, c) => viewAuth(r, c, 'customer'), nav: 'login', title: 'Customer login' },
+    { re: /^\/shop-login$/, view: (r, c) => viewAuth(r, c, 'shopkeeper'), nav: 'admin', title: 'Shopkeeper login' },
+    { re: /^\/orders$/, view: viewBoard, nav: 'admin', title: 'Orders board', auth: 'shopkeeper' },
+    { re: /^\/products$/, view: viewProducts, nav: 'admin', title: 'Products', auth: 'shopkeeper' },
+    { re: /^\/settings$/, view: viewSettings, nav: 'admin', title: 'Shop settings', auth: 'shopkeeper' },
+    { re: /^\/delivery$/, view: viewDelivery, nav: 'delivery', title: 'Delivery', auth: 'shopkeeper' },
   ];
   const notFound = { view: viewNotFound, nav: '', title: 'Page not found' };
 
@@ -312,6 +318,26 @@
     return { path: path || '/', query: new URLSearchParams(qs) };
   }
 
+  /* Log-in checks and loading the right shop before a page renders. Returns a path to redirect to, or null. */
+  async function prepare(route, path, query) {
+    const m = me();
+    if (route.auth === 'shopkeeper') {
+      if (!m.shopkeeper) return `/shop-login?next=${encodeURIComponent(path)}`;
+      await store.useShop(m.shopkeeper.shopId); // a shopkeeper always works on their own shop
+    } else if (route.auth === 'customer' && !m.customer) {
+      return `/login?next=${encodeURIComponent(path)}`;
+    }
+    if (route.shop) {
+      const linked = query.get('s'); // shared shop link: #/shop?s=gupta
+      if (linked && S().shops.some((x) => x.id === linked)) store.chooseShop(linked);
+      let id = store.chosenShop();
+      if (!id && route.shop === 'soft') id = S().shops[0]?.id || '';
+      if (!id) return '/shops';
+      await store.useShop(id);
+    }
+    return null;
+  }
+
   async function router() {
     const token = ++navToken;
     const { path, query } = parseHash();
@@ -321,6 +347,16 @@
       const m = path.match(r.re);
       if (m) { route = r; params = m.slice(1); break; }
     }
+    try {
+      const go = await prepare(route, path, query);
+      if (token !== navToken) return;
+      if (go) { location.replace(`#${go}`); return; }
+    } catch (err) {
+      toast(err.message || 'Could not load the shop', 'error');
+    }
+    updateBadge();
+    updateAccount();
+    updateLogoStatus();
     if (modal.open) { modal.close(); modal.innerHTML = ''; }
     if (current) {
       // don't let navigation hang if animation frames are paused (e.g. a background tab)
@@ -351,6 +387,17 @@
     view.innerHTML = '';
     current.route.view(view, { params: current.params, query: current.query, quiet: true });
     window.scrollTo(0, y);
+  }
+
+  /* nav account button: "Log in" or the customer's name */
+  function updateAccount() {
+    const a = $('#acctBtn');
+    if (!a) return;
+    const c = me().customer;
+    a.href = c ? '#/my-orders' : '#/login';
+    $('.acct-label', a).textContent = c ? `Hi, ${firstName(c.name)}` : 'Log in';
+    a.setAttribute('aria-label', c ? `My account: ${c.name}` : 'Customer log in');
+    a.classList.toggle('in', !!c);
   }
 
   function setActiveNav(key) {
@@ -504,7 +551,7 @@
     const st = shopStatus();
     logos.forEach((l) => {
       l.mark.classList.toggle('is-closed', !st.open);
-      l.brand.title = `${S().settings.shopName} · ${st.open ? 'Open now' : 'Closed now'}`;
+      l.brand.title = S().settings ? `${S().settings.shopName} · ${st.open ? 'Open now' : 'Closed now'}` : 'DukaanLite';
     });
   }
 
@@ -524,6 +571,10 @@
   // Live updates from other tabs (e.g. shop in one tab, orders board in another)
   store.onRemote(() => {
     updateBadge();
+    updateAccount();
+    // logged out elsewhere (or the demo was reset) while on a page that needs a login: re-check
+    const r = current && current.route;
+    if (r && ((r.auth === 'shopkeeper' && !me().shopkeeper) || (r.auth === 'customer' && !me().customer))) { router(); return; }
     if (hooks.onRemote) hooks.onRemote();
   });
 
@@ -533,7 +584,7 @@
   function viewHome(root, ctx) {
     const s = S();
     const personas = [
-      { e: 'cart', n: 'Sunita', r: 'Customer', need: 'Wants to see prices and stock, shop without calling, and send a clear order.', res: 'Search, category sidebar, product grid and a cart total that is always visible.', href: '#/shop', cta: 'Shop as Sunita' },
+      { e: 'cart', n: 'Sunita', r: 'Customer', need: 'Wants to see prices and stock, shop without calling, and send a clear order.', res: 'Search, category sidebar, product grid and a cart total that is always visible.', href: '#/shops', cta: 'Shop as Sunita' },
       { e: 'store', n: 'Mr. Gupta', r: 'Shopkeeper', need: 'Needs quick product updates, order visibility and simple status controls.', res: 'An orders board with one column per status and an easy product form.', href: '#/orders', cta: 'Open the orders board' },
       { e: 'bike', n: 'Raju', r: 'Delivery staff', need: 'Needs only assigned orders, a packing checklist, the address and a done button.', res: 'A focused single-column view with large checklist rows.', href: '#/delivery', cta: 'Open Raju’s view' },
     ];
@@ -566,7 +617,7 @@
           </h1>
           <p class="lead hero-lead">Customers browse real prices and stock, build a cart and send a clear order on WhatsApp in under 30 seconds. The shop tracks it from <b>New</b> to <b>Delivered</b>.</p>
           <div class="cta-row hero-cta">
-            <a class="btn btn-primary btn-lg magnetic" href="#/shop">Open the demo shop →</a>
+            <a class="btn btn-primary btn-lg magnetic" href="#/shops">Choose a store →</a>
             <a class="btn btn-ghost btn-lg" href="#/orders">Shopkeeper view</a>
           </div>
           <ul class="proof hero-proof">
@@ -657,7 +708,7 @@
           <h2>See the whole flow in two minutes</h2>
           <p>Open the shop in one tab and the orders board in another. Place an order and watch it land on the board live.</p>
           <div class="cta-row">
-            <a class="btn btn-wa btn-lg" href="#/shop">Start shopping ↗</a>
+            <a class="btn btn-wa btn-lg" href="#/shops">Start shopping ↗</a>
             <a class="btn btn-light btn-lg" href="#/delivery">Delivery view</a>
           </div>
         </div>
@@ -942,6 +993,7 @@
             <div>
               <h1>${esc(s.settings.shopName)}</h1>
               <p class="muted"><span class="pill ${st.open ? 'pill-ok' : 'pill-bad'}">● ${st.label}</span> <span>Open ${fmtHour(s.settings.openHour)} to ${fmtHour(s.settings.closeHour)} · ${esc(s.settings.area)}</span></p>
+              <p class="store-facts"><span>${icon('clock')} ${etaLabel(s.settings.deliveryMins || 30)}</span><span>${icon('cart')} Min. order ${rupee(s.settings.minOrder)}</span><a class="change-shop" href="#/shops">${icon('store')}Change store</a></p>
             </div>
           </div>
           <label class="search">
@@ -1130,7 +1182,8 @@
       hooks.onRemote = () => { if (cartLines().length) rerender(); };
       return;
     }
-    const c = S().customer || {};
+    const c = me().customer || {};
+    const loggedIn = !!me().customer;
     const field = (id, label, input, hint = '') => `
       <div class="field" data-field="${id}">
         <label for="${id}">${label}</label>
@@ -1149,8 +1202,16 @@
             <ul class="lines" id="lines"></ul>
             <div class="summary" id="summary"></div>
           </section>
-          <section class="panel" aria-labelledby="delH">
+          ${loggedIn ? '' : `
+          <section class="panel login-gate" aria-labelledby="delH">
+            <h2 id="delH">Log in to order</h2>
+            <p class="muted">Ordering from <b>${esc(S().settings.shopName)}</b> needs a customer account, so you can track your orders on any device.</p>
+            <a class="btn btn-primary btn-block btn-lg" href="#/login?next=%2Fcart">${icon('user')} Log in or create an account</a>
+            <p class="pay-note">${icon('lock')}<span>Your cart stays saved while you log in.</span></p>
+          </section>`}
+          <section class="panel" aria-labelledby="delH" ${loggedIn ? '' : 'hidden'}>
             <h2 id="delH">Delivery details</h2>
+            <p class="muted small">Ordering as <b>${esc(c.name || '')}</b> from <b>${esc(S().settings.shopName)}</b> · <a href="#/shops">change shop</a></p>
             <form id="checkout" novalidate>
               ${field('cName', 'Your name', `<input id="cName" name="name" autocomplete="name" value="${esc(c.name)}" aria-describedby="cName-err" required>`)}
               ${field('cPhone', 'Mobile number (10 digits)', `<div class="prefix-input"><span>+91</span><input id="cPhone" name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" value="${esc(c.phone)}" aria-describedby="cPhone-err" required></div>`, 'The shop will call this number if needed.')}
@@ -1285,7 +1346,7 @@
       const btn = $('#placeBtn', form);
       const label = btn.innerHTML;
       // open the WhatsApp tab right away (inside the click) so pop-up blockers allow it
-      const win = store.mode() === 'server' ? window.open('', '_blank') : null;
+      const win = window.open('', '_blank');
       if (win) { try { win.opener = null; win.document.title = 'Opening WhatsApp…'; } catch (err) { /* ignore */ } }
       sending = true;
       btn.disabled = true;
@@ -1308,40 +1369,15 @@
   }
 
   async function placeOrder(d) {
-    if (store.mode() === 'server') {
-      // the server checks stock, re-prices every line and gives the order its number
-      const order = await store.api('POST', '/orders', {
-        name: d.name, phone: d.phone, address: d.address, note: d.note || '',
-        items: buyable().map((l) => ({ id: l.p.id, qty: l.qty })),
-      });
-      store.set((s) => {
-        s.orders = [order, ...s.orders.filter((o) => o.id !== order.id)];
-        s.myOrders = [order.id, ...(s.myOrders || []).filter((x) => x !== order.id)];
-        s.customer = { name: d.name, phone: d.phone, address: d.address };
-        const keep = {};
-        Object.entries(s.cart).forEach(([id, qty]) => { const p = s.products.find((x) => x.id === id); if (p && !p.inStock) keep[id] = qty; });
-        s.cart = keep;
-      });
-      updateBadge();
-      return order;
-    }
-    let order;
+    // the server (or browser-only API) checks stock, re-prices every line and gives the order its number
+    const order = await store.api('POST', '/orders', {
+      shopId: S().shop,
+      name: d.name, phone: d.phone, address: d.address, note: d.note || '',
+      items: buyable().map((l) => ({ id: l.p.id, qty: l.qty })),
+    });
     store.set((s) => {
-      const items = Object.entries(s.cart)
-        .map(([id, qty]) => ({ p: s.products.find((p) => p.id === id), qty }))
-        .filter((l) => l.p && l.p.inStock && l.qty > 0)
-        .map((l) => ({ id: l.p.id, name: l.p.name, unit: l.p.unit, price: l.p.price, img: l.p.img || '', qty: l.qty }));
-      const now = Date.now();
-      order = {
-        id: s.nextOrderId,
-        name: d.name, phone: d.phone, address: d.address, note: d.note || '',
-        items, total: items.reduce((a, i) => a + i.qty * i.price, 0),
-        status: 'new', assignee: '', createdAt: now, history: { new: now }, checked: [],
-      };
-      s.nextOrderId += 1;
-      s.orders.unshift(order);
-      s.myOrders = [order.id, ...(s.myOrders || [])];
-      s.customer = { name: d.name, phone: d.phone, address: d.address };
+      s.orders = [order, ...s.orders.filter((o) => o.id !== order.id)];
+      if (s.me.customer) s.me.customer.address = d.address;
       // keep out-of-stock lines in the cart, clear the rest
       const keep = {};
       Object.entries(s.cart).forEach(([id, qty]) => { const p = s.products.find((x) => x.id === id); if (p && !p.inStock) keep[id] = qty; });
@@ -1357,10 +1393,10 @@
   function viewTrack(root, ctx) {
     const id = Number(ctx.params[0]);
     const o = S().orders.find((x) => x.id === id);
-    if (!o) { viewNotFound(root, ctx, `We couldn’t find order #${id} on this device.`); return; }
+    if (!o || o.customerId !== me().customer.id) { viewNotFound(root, ctx, `We couldn’t find order #${id} in your account.`); return; }
     const idx = statusIndex(o.status);
     const isNew = ctx.query.has('new');
-    const shop = S().settings.shopName;
+    const shop = o.shopName || 'the shop';
 
     root.innerHTML = `
       <div class="page container narrow track">
@@ -1435,16 +1471,19 @@
 
   function viewMyOrders(root, ctx) {
     const s = S();
-    const mine = (s.myOrders || []).map((id) => s.orders.find((o) => o.id === id)).filter(Boolean);
+    const cu = me().customer;
+    const mine = s.orders.filter((o) => o.customerId === cu.id);
     root.innerHTML = `
       <div class="page container narrow">
-        <p class="eyebrow">Customer</p>
-        <h1>My orders</h1>
-        <p class="muted">Orders you placed from this device. Status updates as ${esc(s.settings.shopName)} packs and delivers them.</p>
+        <div class="acct-head">
+          <div><p class="eyebrow">Customer · ${esc(cu.name)}</p><h1>My orders</h1></div>
+          <button class="btn btn-ghost btn-sm" id="logoutCust">${icon('out')} Log out</button>
+        </div>
+        <p class="muted">Orders from every shop you have ordered from. Status updates live as each shop packs and delivers them.</p>
         ${mine.length ? `<div class="olist">${mine.map((o) => `
           <a class="orow" href="#/track/${o.id}">
             <span class="oid">#${o.id}</span>
-            <span><b>${itemCount(o)} items · ${rupee(o.total)}</b><br><small class="muted">${fmtTime(o.createdAt)}</small></span>
+            <span><b>${itemCount(o)} items · ${rupee(o.total)}</b><br><small class="muted">${esc(o.shopName || '')} · ${fmtTime(o.createdAt)}</small></span>
             ${statusPill(o.status)}
             <span aria-hidden="true">→</span>
           </a>`).join('')}</div>` : `
@@ -1452,10 +1491,15 @@
             <div class="empty-ico">${icon('package')}</div>
             <p><b>No orders yet</b></p>
             <p class="muted">When you order on WhatsApp, it shows up here so you can track it.</p>
-            <a class="btn btn-primary" href="#/shop">Start shopping →</a>
+            <a class="btn btn-primary" href="#/shops">Start shopping →</a>
           </div>`}
       </div>`;
     if (!ctx.quiet) gsap.from('.orow', { y: 24, opacity: 0, duration: 0.5, stagger: 0.07, ease: 'power3.out' });
+    $('#logoutCust', root).addEventListener('click', async () => {
+      await store.logout('customer');
+      toast('Logged out', 'ok');
+      location.hash = '#/shops';
+    });
     hooks.onRemote = () => rerender();
   }
 
@@ -1471,9 +1515,19 @@
         <div><p class="eyebrow">Shopkeeper · ${esc(S().settings.shopName)}</p><h1>${{ orders: 'Orders board', products: 'Products', settings: 'Shop settings' }[active]}</h1></div>
         <nav class="tabs" aria-label="Shopkeeper sections">
           ${tabs.map(([k, ic, l]) => `<a href="#/${k}" class="tab ${k === active ? 'active' : ''}" ${k === active ? 'aria-current="page"' : ''}>${icon(ic)}${l}</a>`).join('')}
+          <button type="button" class="tab tab-logout" data-logout="shopkeeper" title="Logged in as ${esc(me().shopkeeper.name)}">${icon('out')}Log out</button>
         </nav>
       </div>`;
   }
+
+  // shopkeeper "Log out" button in the admin header (and delivery page)
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-logout="shopkeeper"]');
+    if (!b) return;
+    await store.logout('shopkeeper');
+    toast('Logged out of the shop', 'ok');
+    location.hash = '#/shop-login';
+  });
 
   function ocardHTML(o) {
     const staff = S().staff;
@@ -1507,13 +1561,13 @@
       <div class="page container admin">
         ${adminTop('orders')}
         <div class="stats" id="stats"></div>
-        <p class="tip">${icon('bell')}<span>Open the <a href="#/shop" target="_blank" rel="noopener">shop in a new tab</a>, place an order, and watch it land here live.</span></p>
+        <p class="tip">${icon('bell')}<span>Open <a href="#/shop?s=${encodeURIComponent(S().shop)}" target="_blank" rel="noopener">your shop in a new tab</a>, log in as a customer, place an order, and watch it land here live.</span></p>
         <div class="board" id="board"></div>
       </div>`;
     const board = $('#board', root);
 
     function renderBoard() {
-      const orders = S().orders;
+      const orders = shopOrders();
       board.innerHTML = STATUSES.map((st) => {
         const list = orders.filter((o) => o.status === st.key)
           .sort((a, b) => (b.history?.[st.key] || b.createdAt) - (a.history?.[st.key] || a.createdAt));
@@ -1526,7 +1580,7 @@
     }
 
     function renderStats(animate) {
-      const orders = S().orders;
+      const orders = shopOrders();
       const today = orders.filter((o) => isToday(o.createdAt));
       const pending = orders.filter((o) => o.status !== 'delivered').length;
       const out = orders.filter((o) => o.status === 'out').length;
@@ -1631,10 +1685,10 @@
       }
     });
 
-    let knownIds = new Set(S().orders.map((o) => o.id));
+    let knownIds = new Set(shopOrders().map((o) => o.id));
     hooks.onRemote = () => {
-      const fresh = S().orders.filter((o) => !knownIds.has(o.id));
-      knownIds = new Set(S().orders.map((o) => o.id));
+      const fresh = shopOrders().filter((o) => !knownIds.has(o.id));
+      knownIds = new Set(shopOrders().map((o) => o.id));
       flipUpdate(fresh[0]?.id);
       fresh.forEach((o) => toast(`New order #${o.id} from ${o.name} · ${rupee(o.total)}`, 'wa'));
     };
@@ -1825,8 +1879,7 @@
         let id = p && p.id;
         store.set((s) => {
           if (isNew) {
-            const max = s.products.reduce((a, x) => Math.max(a, Number(String(x.id).replace(/\D/g, '')) || 0), 0);
-            id = `p${max + 1}`;
+            id = `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; // unique across all shops
             s.products.unshift({ id, ...v });
           } else {
             Object.assign(s.products.find((x) => x.id === id), v);
@@ -1849,7 +1902,7 @@
     const hours = (from, to, sel) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
       .map((h) => `<option value="${h}" ${h === sel ? 'selected' : ''}>${fmtHour(h)}</option>`).join('');
     const f = (id, label, input, hint = '') => `<div class="field" data-field="${id}"><label for="${id}">${label}</label>${input}${hint ? `<p class="hint">${hint}</p>` : ''}<p class="err" id="${id}-err" role="alert"></p></div>`;
-    const shopLink = `${location.origin}${location.pathname}#/shop`;
+    const shopLink = `${location.origin}${location.pathname}#/shop?s=${encodeURIComponent(S().shop)}`;
     root.innerHTML = `
       <div class="page container admin">
         ${adminTop('settings')}
@@ -1864,6 +1917,7 @@
               ${f('sClose', 'Closes at', `<select id="sClose">${hours(13, 23, s.settings.closeHour)}</select>`)}
             </div>
             ${f('sMin', 'Minimum order (₹)', `<input id="sMin" type="number" min="0" inputmode="numeric" value="${s.settings.minOrder}">`)}
+            ${f('sEta', 'Delivery time (minutes)', `<input id="sEta" type="number" min="5" max="120" inputmode="numeric" value="${s.settings.deliveryMins || 30}">`, 'Shown to customers on the store list, like “15–20 min”.')}
             ${f('sStaff', 'Delivery staff', `<input id="sStaff" value="${esc(s.staff.join(', '))}">`, 'Separate names with commas.')}
             <button class="btn btn-primary btn-lg" type="submit">Save settings</button>
           </form>
@@ -1879,7 +1933,7 @@
             </section>
             <section class="panel danger-zone">
               <h2>Demo data</h2>
-              <p class="muted">Bring back the sample products and orders. This clears everything saved in this browser.</p>
+              <p class="muted">Bring back the three sample shops, their products, orders and demo logins. New shops and accounts are removed and everyone is logged out.</p>
               <button class="btn btn-danger" id="resetDemo">Reset demo data</button>
             </section>
           </div>
@@ -1896,6 +1950,7 @@
         openHour: Number($('#sOpen', root).value),
         closeHour: Number($('#sClose', root).value),
         minOrder: Math.max(0, Math.round(Number($('#sMin', root).value) || 0)),
+        deliveryMins: Math.min(120, Math.max(5, Math.round(Number($('#sEta', root).value)) || 30)),
       };
       const staff = $('#sStaff', root).value.split(',').map((x) => x.trim()).filter(Boolean);
       const errs = {};
@@ -1919,12 +1974,13 @@
     });
 
     $('#resetDemo', root).addEventListener('click', async () => {
-      const ok = await confirmModal({ title: 'Reset demo data?', text: 'All products, orders, cart and settings in this browser go back to the sample data. This cannot be undone.', ok: 'Reset everything', danger: true });
+      const ok = await confirmModal({ title: 'Reset demo data?', text: 'Every shop, product, order and account goes back to the sample data, and everyone is logged out. This cannot be undone.', ok: 'Reset everything', danger: true });
       if (!ok) return;
       try { await store.reset(); } catch (err) { toast(err.message, 'error'); return; }
       updateBadge();
-      rerender();
-      toast('Demo data restored', 'ok');
+      updateAccount();
+      toast('Demo data restored. Log in again.', 'ok');
+      location.hash = '#/shop-login';
     });
   }
 
@@ -1936,14 +1992,16 @@
   function viewDelivery(root, ctx) {
     const s = S();
     if (!rider || !s.staff.includes(rider)) rider = s.staff[0];
-    const mine = s.orders.filter((o) => o.assignee === rider && (o.status === 'packed' || o.status === 'out'))
+    const mine = shopOrders().filter((o) => o.assignee === rider && (o.status === 'packed' || o.status === 'out'))
       .sort((a, b) => (a.status === 'out' ? -1 : 1) - (b.status === 'out' ? -1 : 1) || a.createdAt - b.createdAt);
-    const doneToday = s.orders.filter((o) => o.assignee === rider && o.status === 'delivered' && isToday(o.history?.delivered)).length;
+    const doneToday = shopOrders().filter((o) => o.assignee === rider && o.status === 'delivered' && isToday(o.history?.delivered)).length;
 
     root.innerHTML = `
       <div class="page container narrow delivery">
-        <p class="eyebrow">Delivery staff</p>
-        <h1>Hi ${esc(rider)}</h1>
+        <div class="acct-head">
+          <div><p class="eyebrow">Delivery · ${esc(s.settings.shopName)}</p><h1>Hi ${esc(rider)}</h1></div>
+          <button type="button" class="btn btn-ghost btn-sm" data-logout="shopkeeper">${icon('out')} Log out</button>
+        </div>
         <div class="seg" role="group" aria-label="Who is delivering">
           ${s.staff.map((n) => `<button class="seg-btn ${n === rider ? 'active' : ''}" data-rider="${esc(n)}" aria-pressed="${n === rider}">${icon('bike')} ${esc(n)}</button>`).join('')}
         </div>
@@ -2076,6 +2134,241 @@
   /* =========================================================
      404
      ========================================================= */
+
+  /* =========================================================
+     CHOOSE A SHOP
+     ========================================================= */
+  const storesUI = { q: '', filter: 'all' };
+  const isOpenNow = (sh) => {
+    const h = new Date().getHours() + new Date().getMinutes() / 60;
+    return h >= sh.openHour && h < sh.closeHour;
+  };
+  const etaLabel = (mins) => `${mins}–${mins + 5} min`;
+
+  function storeCardHTML(sh, chosen) {
+    const open = isOpenNow(sh);
+    const photos = sh.photos || [];
+    return `
+      <a class="store-card ${sh.id === chosen ? 'is-chosen' : ''} ${open ? '' : 'is-closed'}" href="#/shop?s=${encodeURIComponent(sh.id)}" data-store="${esc(sh.id)}" aria-label="${esc(sh.shopName)}, ${open ? 'open now' : 'closed'}, delivery in ${etaLabel(sh.deliveryMins)}">
+        <div class="store-cover n${Math.max(1, photos.length)}">
+          ${photos.length ? photos.map((src) => `<img src="${esc(src)}" alt="" loading="lazy" decoding="async">`).join('') : `<span class="store-cover-ph">${icon('store')}</span>`}
+          <span class="store-eta">${icon('clock')} ${etaLabel(sh.deliveryMins)}</span>
+          ${open ? '' : `<span class="store-closed">Closed · opens ${fmtHour(sh.openHour)}</span>`}
+          ${sh.id === chosen ? '<span class="store-current">Your store</span>' : ''}
+        </div>
+        <div class="store-body">
+          <h2>${esc(sh.shopName)}</h2>
+          <p class="store-area">${icon('pin')} ${esc(sh.area || 'Local store')}</p>
+          <p class="store-cats">${sh.cats.map(esc).join(' · ') || 'New store'}</p>
+          <p class="store-meta"><span class="pill ${open ? 'pill-ok' : 'pill-bad'}">● ${open ? 'Open' : 'Closed'}</span><span>${sh.productCount} items</span><span>Min ${rupee(sh.minOrder)}</span></p>
+        </div>
+      </a>`;
+  }
+
+  function viewShops(root, ctx) {
+    const chips = [['all', 'All stores'], ['open', 'Open now'], ['fast', 'Under 20 min'], ...DL.categories.map((c) => [`cat:${c}`, c])];
+    root.innerHTML = `
+      <div class="page container shops-page">
+        <div class="stores-head">
+          <div>
+            <p class="eyebrow">${icon('store')} Stores near you</p>
+            <h1>What would you like to order?</h1>
+            <p class="muted lead-sm">Pick a kirana store, fill your cart and send the order on WhatsApp. Every store has its own items, prices and delivery time.</p>
+          </div>
+          <label class="search store-search">
+            ${icon('search')}
+            <input id="storeQ" type="search" placeholder="Search stores or areas…" value="${esc(storesUI.q)}" autocomplete="off" aria-label="Search stores">
+          </label>
+        </div>
+        <div class="store-chips" role="group" aria-label="Filter stores">
+          ${chips.map(([k, l]) => `<button type="button" class="store-chip ${storesUI.filter === k ? 'active' : ''}" data-filter="${esc(k)}" aria-pressed="${storesUI.filter === k}">${l}</button>`).join('')}
+        </div>
+        <p class="muted small store-count" id="storeCount" aria-live="polite"></p>
+        <div class="store-grid" id="storeGrid"></div>
+        <p class="own-shop">${icon('store')}<span>Own a kirana store? <a href="#/shop-login?tab=signup">Register your store</a> and start taking WhatsApp orders.</span></p>
+      </div>`;
+
+    const grid = $('#storeGrid', root);
+    function matches(sh) {
+      const q = storesUI.q.trim().toLowerCase();
+      if (q && !`${sh.shopName} ${sh.area} ${sh.cats.join(' ')}`.toLowerCase().includes(q)) return false;
+      const f = storesUI.filter;
+      if (f === 'open') return isOpenNow(sh);
+      if (f === 'fast') return sh.deliveryMins < 20;
+      if (f.startsWith('cat:')) return sh.cats.includes(f.slice(4));
+      return true;
+    }
+    function render(animate) {
+      // open stores first, then the quickest delivery, like a delivery app
+      const list = S().shops.filter(matches).sort((a, b) => (isOpenNow(b) - isOpenNow(a)) || (a.deliveryMins - b.deliveryMins));
+      grid.innerHTML = list.map((sh) => storeCardHTML(sh, store.chosenShop())).join('') || `
+        <div class="empty store-empty"><div class="empty-ico">${icon('search')}</div><p><b>No stores match</b></p><p class="muted">Try another search or filter.</p></div>`;
+      $('#storeCount', root).textContent = `${list.length} of ${S().shops.length} store${S().shops.length === 1 ? '' : 's'}`;
+      if (animate) gsap.from($$('.store-card', grid), { y: 26, opacity: 0, duration: 0.5, stagger: 0.06, ease: 'power3.out', clearProps: 'transform,opacity' });
+    }
+    render(!ctx.quiet);
+
+    $('#storeQ', root).addEventListener('input', debounce((e) => { storesUI.q = e.target.value; render(false); }, 120));
+    $('.store-chips', root).addEventListener('click', (e) => {
+      const b = e.target.closest('[data-filter]');
+      if (!b) return;
+      storesUI.filter = b.dataset.filter;
+      $$('.store-chip', root).forEach((x) => { const on = x === b; x.classList.toggle('active', on); x.setAttribute('aria-pressed', String(on)); });
+      render(true);
+    });
+    grid.addEventListener('click', (e) => {
+      const a = e.target.closest('[data-store]');
+      if (!a || e.metaKey || e.ctrlKey) return;
+      e.preventDefault();
+      store.chooseShop(a.dataset.store);
+      location.hash = '#/shop';
+    });
+    hooks.onRemote = () => render(false);
+  }
+
+  /* =========================================================
+     LOGIN / SIGN UP — separate pages for customers and shopkeepers
+     ========================================================= */
+  function viewAuth(root, ctx, role) {
+    const isShop = role === 'shopkeeper';
+    const tab = ctx.query.get('tab') === 'signup' ? 'signup' : 'login';
+    const rawNext = ctx.query.get('next') || '';
+    const next = /^\/[a-z]/.test(rawNext) ? rawNext : (isShop ? '/orders' : (store.chosenShop() ? '/shop' : '/shops'));
+    const here = isShop ? '/shop-login' : '/login';
+    const qs = (t) => `#${here}?tab=${t}${rawNext ? `&next=${encodeURIComponent(rawNext)}` : ''}`;
+    const user = me()[role];
+    const demos = isShop
+      ? DL.seedShops.map((sh) => ({ label: sh.settings.shopName, phone: sh.owner.phone, password: sh.owner.password }))
+      : DL.demoCustomers.map((c) => ({ label: c.name, phone: c.phone, password: c.password }));
+    const field = (id, label, input, hint = '') => `
+      <div class="field" data-field="${id}">
+        <label for="${id}">${label}</label>${input}${hint ? `<p class="hint">${hint}</p>` : ''}
+      </div>`;
+    const phoneInput = (id) => `<div class="prefix-input"><span>+91</span><input id="${id}" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="14" required></div>`;
+    const passInput = (id, ac) => `<div class="pass-input"><input id="${id}" type="password" autocomplete="${ac}" required minlength="6"><button type="button" class="pass-toggle" data-toggle="${id}" aria-label="Show password">Show</button></div>`;
+
+    root.innerHTML = `
+      <div class="page container auth-page">
+        <div class="auth-side ${isShop ? 'is-shop' : ''}">
+          <div class="auth-badge" aria-hidden="true">${icon(isShop ? 'store' : 'cart')}</div>
+          <p class="eyebrow">${isShop ? 'For shop owners' : 'For shoppers'}</p>
+          <h1>${isShop ? 'Shopkeeper login' : 'Customer login'}</h1>
+          <p class="muted">${isShop
+            ? 'Manage your own shop: the live orders board, products and prices, delivery staff and settings.'
+            : 'Choose any shop, order on WhatsApp and track every order from your account.'}</p>
+          <ul class="auth-points">
+            ${(isShop
+              ? ['Orders board with live updates', 'Add products and change prices', 'Delivery checklist for your staff']
+              : ['Shop from different kirana stores', 'One cart for each shop', 'Track orders from any phone']).map((t) => `<li>${icon('check')}${t}</li>`).join('')}
+          </ul>
+          <a class="auth-switch" href="${isShop ? '#/login' : '#/shop-login'}">${isShop ? 'Shopping instead? Customer login →' : 'Own a shop? Shopkeeper login →'}</a>
+        </div>
+
+        <section class="panel auth-card" aria-labelledby="authTitle">
+          ${user ? `
+            <h2 id="authTitle">You’re logged in</h2>
+            <p>Logged in as <b>${esc(user.name)}</b> (+91 ${esc(user.phone)})${isShop ? ` for <b>${esc((S().shops.find((x) => x.id === user.shopId) || {}).shopName || 'your shop')}</b>` : ''}.</p>
+            <div class="cta-row"><a class="btn btn-primary" href="#${next}">Continue →</a><button class="btn btn-ghost" data-logout-role="${role}">${icon('out')} Log out</button></div>
+          ` : `
+            <div class="auth-tabs" role="tablist">
+              <a role="tab" href="${qs('login')}" class="${tab === 'login' ? 'active' : ''}" aria-selected="${tab === 'login'}">Log in</a>
+              <a role="tab" href="${qs('signup')}" class="${tab === 'signup' ? 'active' : ''}" aria-selected="${tab === 'signup'}">${isShop ? 'Register your shop' : 'Create account'}</a>
+            </div>
+            <h2 id="authTitle" class="sr-only">${tab === 'login' ? 'Log in' : 'Create account'}</h2>
+            <form id="authForm" novalidate>
+              ${tab === 'login' ? `
+                ${field('aPhone', 'Mobile number', phoneInput('aPhone'))}
+                ${field('aPass', 'Password', passInput('aPass', 'current-password'))}
+              ` : `
+                ${field('aName', isShop ? 'Owner name' : 'Your name', '<input id="aName" autocomplete="name" required>')}
+                ${field('aPhone', 'Mobile number', phoneInput('aPhone'), 'You will log in with this number.')}
+                ${field('aPass', 'Create a password', passInput('aPass', 'new-password'), 'At least 6 characters.')}
+                ${isShop ? `
+                  ${field('aShop', 'Shop name', '<input id="aShop" required placeholder="e.g. Verma Kirana Store">')}
+                  ${field('aArea', 'Area / locality', '<input id="aArea" placeholder="e.g. Vaishali Nagar, Jaipur">')}
+                  ${field('aWa', 'Shop WhatsApp number', '<input id="aWa" type="tel" inputmode="numeric" placeholder="919876543210" required>', 'With country code, no spaces or +. Orders arrive here.')}
+                ` : field('aAddr', 'Delivery address (optional)', '<textarea id="aAddr" autocomplete="street-address" placeholder="House no., street, landmark"></textarea>')}
+              `}
+              <p class="form-err" id="authErr" role="alert"></p>
+              <button class="btn btn-primary btn-block btn-lg" type="submit" id="authBtn">${tab === 'login' ? 'Log in' : (isShop ? 'Register shop' : 'Create account')}</button>
+            </form>
+            ${tab === 'login' ? `
+              <div class="demo-logins">
+                <p class="small"><b>Demo ${isShop ? 'shopkeepers' : 'customer'}</b> · tap to fill</p>
+                ${demos.map((d, i) => `<button type="button" class="demo-chip" data-demo="${i}">${icon(isShop ? 'store' : 'user')}<span><b>${esc(d.label)}</b><small>${esc(d.phone)} · ${esc(d.password)}</small></span></button>`).join('')}
+              </div>` : ''}
+          `}
+        </section>
+      </div>`;
+
+    if (!ctx.quiet) {
+      gsap.from('.auth-side > *', { y: 22, opacity: 0, duration: 0.55, stagger: 0.06, ease: 'power3.out' });
+      gsap.from('.auth-card', { y: 30, opacity: 0, duration: 0.6, ease: 'power3.out', delay: 0.1, clearProps: 'transform,opacity' });
+      gsap.from('.auth-badge', { scale: 0, rotation: -40, duration: 0.7, ease: 'back.out(2)', delay: 0.15 });
+    }
+
+    const out = $('[data-logout-role]', root);
+    if (out) out.addEventListener('click', async () => { await store.logout(role); toast('Logged out', 'ok'); rerender(); updateAccount(); });
+
+    const form = $('#authForm', root);
+    if (!form) return;
+    $('.auth-card', root).addEventListener('click', (e) => { // on the card, not #view, so it goes away with this page
+      const t = e.target.closest('[data-toggle]');
+      if (t) {
+        const inp = $(`#${t.dataset.toggle}`, root);
+        const show = inp.type === 'password';
+        inp.type = show ? 'text' : 'password';
+        t.textContent = show ? 'Hide' : 'Show';
+        t.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      }
+      const d = e.target.closest('[data-demo]');
+      if (d) {
+        const demo = demos[Number(d.dataset.demo)];
+        $('#aPhone', root).value = demo.phone;
+        $('#aPass', root).value = demo.password;
+        gsap.fromTo('#aPhone, #aPass', { backgroundColor: '#DCFCE7' }, { backgroundColor: '#FFFFFF', duration: 0.8 });
+        $('#authBtn', root).focus();
+      }
+    });
+    const errEl = $('#authErr', root);
+    const showErr = (msg) => { errEl.textContent = msg; shake(form); };
+    form.addEventListener('input', () => { errEl.textContent = ''; });
+
+    let busy = false;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (busy) return;
+      const v = (id) => ($(`#${id}`, root)?.value || '').trim();
+      const btn = $('#authBtn', root);
+      const label = btn.textContent;
+      busy = true;
+      btn.disabled = true;
+      btn.textContent = tab === 'login' ? 'Logging in…' : 'Creating account…';
+      try {
+        let u;
+        if (tab === 'login') {
+          if (!v('aPhone') || !$('#aPass', root).value) throw new Error('Enter your mobile number and password');
+          u = await store.login(role, v('aPhone'), $('#aPass', root).value);
+        } else {
+          u = await store.signup({
+            role, name: v('aName'), phone: v('aPhone'), password: $('#aPass', root).value, address: v('aAddr'),
+            ...(isShop ? { shop: { shopName: v('aShop'), area: v('aArea'), whatsapp: v('aWa').replace(/\D/g, '') } } : {}),
+          });
+          if (isShop) store.chooseShop(u.shopId);
+        }
+        updateAccount();
+        toast(tab === 'login' ? `Welcome back, ${firstName(u.name)}!` : `Welcome, ${firstName(u.name)}! Your ${isShop ? 'shop is ready' : 'account is ready'}.`, 'ok');
+        location.hash = `#${next}`;
+      } catch (err) {
+        showErr(err.message || 'Something went wrong. Please try again.');
+        busy = false;
+        btn.disabled = false;
+        btn.textContent = label;
+      }
+    });
+    if (!ctx.quiet) setTimeout(() => $('#aPhone, #aName', root)?.focus({ preventScroll: true }), 300);
+  }
+
   function viewNotFound(root, ctx, msg) {
     root.innerHTML = `
       <div class="page container narrow">

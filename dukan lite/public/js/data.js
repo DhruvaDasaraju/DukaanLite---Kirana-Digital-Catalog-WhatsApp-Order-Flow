@@ -41,25 +41,59 @@ DL.seedProducts = [
   { id: 'p30', name: 'Harpic Bathroom Cleaner', unit: '500 ml', price: 99, cat: 'Household', inStock: true, tags: 'toilet bathroom cleaner' },
 ].map((p) => ({ ...p, img: `img/products/${p.id}.jpg` }));
 
-DL.defaultSettings = {
-  shopName: 'Gupta General Store',
-  area: 'Shastri Nagar, Jaipur',
-  whatsapp: '919876543210',
-  openHour: 8,
-  closeHour: 21,
-  minOrder: 200,
-};
+/* ---------- shops ----------
+   Three demo shops. Each has its own owner (shopkeeper login), products and orders. */
+DL.seedShops = [
+  {
+    id: 'gupta',
+    settings: { shopName: 'Gupta General Store', area: 'Shastri Nagar, Jaipur', whatsapp: '919876543210', openHour: 8, closeHour: 21, minOrder: 200, deliveryMins: 15 },
+    staff: ['Raju', 'Sonu'],
+    owner: { id: 'u-gupta', name: 'Ramesh Gupta', phone: '9811111111', password: 'gupta123' },
+  },
+  {
+    id: 'sharma',
+    settings: { shopName: 'Sharma Kirana Mart', area: 'Malviya Nagar, Jaipur', whatsapp: '919876500001', openHour: 7, closeHour: 22, minOrder: 150, deliveryMins: 20 },
+    staff: ['Vikram', 'Asha'],
+    owner: { id: 'u-sharma', name: 'Suresh Sharma', phone: '9822222222', password: 'sharma123' },
+  },
+  {
+    id: 'patel',
+    settings: { shopName: 'Patel Provision Store', area: 'Raja Park, Jaipur', whatsapp: '919876500002', openHour: 9, closeHour: 21, minOrder: 250, deliveryMins: 25 },
+    staff: ['Mohan'],
+    owner: { id: 'u-patel', name: 'Kiran Patel', phone: '9833333333', password: 'patel123' },
+  },
+];
 
-DL.defaultStaff = ['Raju', 'Sonu'];
+/* demo customer login */
+DL.demoCustomers = [
+  { id: 'u-sunita', name: 'Sunita Sharma', phone: '9876501234', password: 'sunita123', address: '22/3 Gandhi Path, 2nd floor, blue gate' },
+];
+
+/* every shop's catalogue: Gupta has the full list, the others a different range and prices */
+DL.seedCatalog = () => {
+  const base = (pid) => DL.seedProducts.find((p) => p.id === pid);
+  const range = (shopId, ids, priceFn, outOfStock = []) => ids.map((pid) => {
+    const p = base(pid);
+    return { ...p, id: `${shopId}-${pid}`, shopId, price: Math.max(5, priceFn(p.price)), inStock: !outOfStock.includes(pid) };
+  });
+  return [
+    ...DL.seedProducts.map((p) => ({ ...p, shopId: 'gupta' })),
+    ...range('sharma', ['p1', 'p2', 'p3', 'p4', 'p6', 'p9', 'p11', 'p12', 'p14', 'p15', 'p16', 'p18', 'p19', 'p21', 'p23', 'p25', 'p26', 'p27'],
+      (x) => x - Math.round(x * 0.05), ['p14']),
+    ...range('patel', ['p1', 'p3', 'p4', 'p5', 'p6', 'p8', 'p10', 'p11', 'p13', 'p17', 'p7', 'p20', 'p21', 'p22', 'p24', 'p28', 'p29', 'p30'],
+      (x) => x + Math.round(x * 0.04), ['p22']),
+  ];
+};
 
 DL.seedOrders = () => {
   const now = Date.now();
   const MIN = 60000;
   const flow = ['new', 'packed', 'out', 'delivered'];
-  const P = (id) => DL.seedProducts.find((p) => p.id === id);
-  const mk = (id, name, phone, address, pairs, status, assignee, agoMin) => {
+  const catalog = DL.seedCatalog();
+  const shops = Object.fromEntries(DL.seedShops.map((s) => [s.id, s]));
+  const mk = (id, shopId, customerId, name, phone, address, pairs, status, assignee, agoMin) => {
     const items = pairs.map(([pid, qty]) => {
-      const p = P(pid);
+      const p = catalog.find((x) => x.id === pid);
       return { id: pid, name: p.name, unit: p.unit, price: p.price, img: p.img, qty };
     });
     const createdAt = now - agoMin * MIN;
@@ -69,19 +103,24 @@ DL.seedOrders = () => {
     let checked = [];
     if (idx >= 2) checked = items.map((i) => i.id);
     else if (status === 'packed') checked = [items[0].id];
+    const shop = shops[shopId];
     return {
-      id, name, phone, address, items, note: '',
+      id, shopId, shopName: shop.settings.shopName, shopWhatsapp: shop.settings.whatsapp, customerId,
+      name, phone, address, items, note: '',
       total: items.reduce((a, i) => a + i.qty * i.price, 0),
       status, assignee, createdAt, history, checked,
     };
   };
   return [
-    mk(1025, 'Anil Verma', '9812345670', 'B-14, Shastri Nagar, near Hanuman Mandir', [['p11', 2], ['p14', 1], ['p18', 2]], 'new', '', 3),
-    mk(1024, 'Sunita Sharma', '9876501234', '22/3 Gandhi Path, 2nd floor, blue gate', [['p1', 1], ['p9', 2], ['p15', 1]], 'new', '', 8),
-    mk(1023, 'Rahul Kumar', '9900112233', 'Flat 301, Shanti Apartments, Sector 5', [['p21', 1], ['p6', 1], ['p17', 1], ['p25', 2]], 'packed', 'Raju', 30),
-    mk(1021, 'Kavita Joshi', '9123456780', '7 Nehru Colony, opposite park', [['p26', 1], ['p29', 1], ['p27', 2]], 'packed', 'Sonu', 35),
-    mk(1022, 'Meena Devi', '9988776655', 'House 45, Gali No. 3, Shastri Nagar', [['p4', 1], ['p3', 1], ['p5', 1]], 'out', 'Raju', 50),
-    mk(1020, 'Imran Khan', '9765432109', '12 Lake View Road, ground floor', [['p19', 2], ['p24', 1], ['p16', 3]], 'delivered', 'Sonu', 150),
-    mk(1019, 'Pooja Singh', '9654321098', 'C-9 Vidhyadhar Nagar, behind school', [['p1', 1], ['p11', 2], ['p12', 1]], 'delivered', 'Raju', 180),
+    mk(1025, 'gupta', '', 'Anil Verma', '9812345670', 'B-14, Shastri Nagar, near Hanuman Mandir', [['p11', 2], ['p14', 1], ['p18', 2]], 'new', '', 3),
+    mk(1024, 'gupta', 'u-sunita', 'Sunita Sharma', '9876501234', '22/3 Gandhi Path, 2nd floor, blue gate', [['p1', 1], ['p9', 2], ['p15', 1]], 'new', '', 8),
+    mk(1023, 'gupta', '', 'Rahul Kumar', '9900112233', 'Flat 301, Shanti Apartments, Sector 5', [['p21', 1], ['p6', 1], ['p17', 1], ['p25', 2]], 'packed', 'Raju', 30),
+    mk(1021, 'gupta', '', 'Kavita Joshi', '9123456780', '7 Nehru Colony, opposite park', [['p26', 1], ['p29', 1], ['p27', 2]], 'packed', 'Sonu', 35),
+    mk(1022, 'gupta', '', 'Meena Devi', '9988776655', 'House 45, Gali No. 3, Shastri Nagar', [['p4', 1], ['p3', 1], ['p5', 1]], 'out', 'Raju', 50),
+    mk(1020, 'gupta', '', 'Imran Khan', '9765432109', '12 Lake View Road, ground floor', [['p19', 2], ['p24', 1], ['p16', 3]], 'delivered', 'Sonu', 150),
+    mk(1019, 'gupta', 'u-sunita', 'Sunita Sharma', '9876501234', '22/3 Gandhi Path, 2nd floor, blue gate', [['p1', 1], ['p11', 2], ['p12', 1]], 'delivered', 'Raju', 180),
+    mk(1027, 'sharma', '', 'Deepak Mehta', '9811002200', 'D-21, Malviya Nagar, near Gaurav Tower', [['sharma-p11', 3], ['sharma-p18', 2], ['sharma-p21', 1]], 'new', '', 12),
+    mk(1026, 'sharma', 'u-sunita', 'Sunita Sharma', '9876501234', '22/3 Gandhi Path, 2nd floor, blue gate', [['sharma-p4', 2], ['sharma-p3', 1]], 'out', 'Vikram', 60),
+    mk(1028, 'patel', '', 'Priya Nair', '9845011223', '5 Raja Park Main Road, above medical store', [['patel-p1', 1], ['patel-p5', 1], ['patel-p28', 1]], 'packed', 'Mohan', 25),
   ];
 };
