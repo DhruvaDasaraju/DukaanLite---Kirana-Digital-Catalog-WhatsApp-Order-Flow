@@ -20,12 +20,15 @@
         <span class="brand-mark">D</span><span class="brand-name">Dukaan<b>Lite</b></span>
       </a>
       <nav class="nav-links" id="navLinks" aria-label="Main">
-        <a href="#/shop" data-nav="shop">Shop</a>
+        <a href="#/shops" data-nav="shop">Shops</a>
         <a href="#/my-orders" data-nav="my-orders">My orders</a>
         <a href="#/orders" data-nav="admin">Shopkeeper</a>
         <a href="#/delivery" data-nav="delivery">Delivery</a>
       </nav>
       <div class="nav-actions">
+        <a href="#/login" class="acct-btn" id="acctBtn" data-nav="login" aria-label="Customer log in">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg><span class="acct-label">Log in</span>
+        </a>
         <a href="#/cart" class="cart-btn" id="cartBtn" aria-label="Cart">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.4"/><circle cx="18" cy="20" r="1.4"/><path d="M2.5 3h2.6l2.4 12.2a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.2L21 7H6"/></svg><span class="cart-btn-label">Cart</span>
           <span class="badge is-empty" id="cartBadge" aria-live="polite">0</span>
@@ -43,12 +46,10 @@
     <div class="container footer-inner">
       <div>
         <a href="#/" class="brand brand-sm"><span class="brand-mark">D</span><span class="brand-name">Dukaan<b>Lite</b></span></a>
-        <p class="muted small">Kirana digital catalog &amp; WhatsApp order flow. Based on PRD v1.0 · PST_PD_098.</p>
       </div>
       <nav class="footer-links" aria-label="Footer">
-        <a href="#/shop">Shop</a><a href="#/orders">Orders board</a><a href="#/products">Products</a><a href="#/delivery">Delivery</a><a href="#/settings">Settings</a>
+        <a href="#/shops">Shops</a><a href="#/login">Customer login</a><a href="#/shop-login">Shopkeeper login</a><a href="#/orders">Orders board</a><a href="#/delivery">Delivery</a>
       </nav>
-      <p class="muted small footer-note">No accounts, no backend. Your data stays in this browser (localStorage). Payments are cash or UPI on delivery.</p>
     </div>
   </footer>
 
@@ -59,6 +60,8 @@
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/ScrollTrigger.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/gsap@3.13.0/dist/Flip.min.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/core.js"></script>
+  <script src="js/local-api.js"></script>
   <script src="js/store.js"></script>
   <script src="js/app.js"></script>
 </body>
